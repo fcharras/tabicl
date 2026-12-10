@@ -1,9 +1,107 @@
 from __future__ import annotations
 
+import sys
+import warnings
 from dataclasses import dataclass
 from typing import Dict
 
 import torch
+
+
+_OFFLOAD_ERROR = (
+    "offload must be one of None, 'gpu', 'cpu', 'cpu-nopin' or 'disk' "
+    "(default None: no offloading); got {value!r}"
+)
+
+# Configuration keys that 2.3.0 still accepts and discards. They are not in
+# ``MgrConfig._ALLOWED_KEYS``, so a config never stores them and nothing
+# reaches ``InferenceManager``.
+_DEPRECATED_KEYS = frozenset(
+    {
+        "min_batch_size",
+        "safety_factor",
+        "unified_memory_safety_factor",
+        "auto_offload_threshold",
+        "cpu_safety_factor",
+        "disk_min_free_mb",
+        "disk_safety_factor",
+    }
+)
+
+_DEPRECATED_KEY_WARNING = (
+    "'{key}' is deprecated and has no effect in tabicl 2.3.0; it will be removed "
+    "in the next release. Remove it from the configuration."
+)
+
+_OFFLOAD_AUTO_WARNING = (
+    "offload='auto' is deprecated and behaves exactly as None; pass None instead, "
+    "it is identical and silences this warning. It will be removed in the next release."
+)
+
+_OFFLOAD_SPELLING_WARNING = (
+    "offload={passed!r} is deprecated; pass {canonical!r} instead. Any case and "
+    "surrounding whitespace are accepted in tabicl 2.3.0, and only the standard "
+    "spelling is accepted in the next release."
+)
+
+# ``True`` and ``False`` are the boolean spellings that shipped in 2.2.1,
+# kept so a configuration written for that release keeps working.
+_OFFLOAD_BOOL_WARNING = (
+    "offload={passed!r} is deprecated and behaves exactly as {replacement!r}; pass "
+    "{replacement!r} instead. It will be removed in the next release."
+)
+
+_OFFLOAD_TIERS = ("gpu", "cpu", "cpu-nopin", "disk")
+
+
+def _warn_offload_spelling(passed, canonical):
+    """Warn that ``passed`` is a deprecated spelling of ``canonical``.
+
+    The value arrives here through ``MgrConfig`` construction, a config update
+    or ``InferenceManager.configure``, so the number of library frames above
+    the warning varies. The notice is reported at the first frame outside
+    ``tabicl``, which is the call the user wrote.
+    """
+    stacklevel = 2
+    frame = sys._getframe(1)
+    while frame is not None and frame.f_globals.get("__name__", "").startswith("tabicl"):
+        stacklevel += 1
+        frame = frame.f_back
+    warnings.warn(
+        _OFFLOAD_SPELLING_WARNING.format(passed=passed, canonical=canonical),
+        DeprecationWarning,
+        stacklevel=stacklevel,
+    )
+
+
+def _is_auto_offload(value) -> bool:
+    """Return whether ``value`` is the deprecated ``offload="auto"`` alias."""
+    return isinstance(value, str) and value.strip().lower() == "auto"
+
+
+def _validate_offload(value):
+    """Accept ``None``, the ``"auto"`` alias or a tier name in any spelling.
+
+    A tier name written with a different case or with surrounding whitespace is
+    deprecated: it is accepted with a :class:`DeprecationWarning` here, and the
+    next release accepts the canonical spelling only.
+
+    ``MgrConfig`` resolves the deprecated aliases before this check runs: it
+    warns about ``"auto"`` and stores ``None`` in its place, and it warns about
+    ``True`` and ``False`` and stores ``"cpu-nopin"`` and ``None``. The check
+    therefore never sees a boolean.
+    """
+    if value is None:
+        return True
+    if isinstance(value, str):
+        canonical = value.strip().lower()
+        if canonical in _OFFLOAD_TIERS:
+            if canonical != value:
+                _warn_offload_spelling(value, canonical)
+            return True
+        if canonical == "auto":
+            return True
+    raise ValueError(_OFFLOAD_ERROR.format(value=value))
 
 
 class MgrConfig:
@@ -20,50 +118,56 @@ class MgrConfig:
 
     **Batching:**
 
-    - ``min_batch_size``: Minimum batch size to try before raising an error.
-    - ``safety_factor``: Factor to multiply estimated batch size by for conservative
-      memory usage.
-    - ``unified_memory_safety_factor``: Fraction (0-1) of the available host RAM that
-      device allocations may use on devices that share memory with the host
-      (integrated GPUs, MPS).
+    - ``memory_budget_mb``: Memory budget for auto-batching in MB.
 
     **Offloading:**
 
-    - ``offload``: Where to store output tensors during inference.
+    - ``offload``: Storage tier for output tensors during inference.
 
-      - ``"gpu"`` or ``False``: Keep outputs on GPU. Fastest but limited by VRAM.
-      - ``"cpu"`` or ``True``: Offload to CPU memory. Uses pinned memory for faster
-        transfers if output size <= ``max_pinned_memory_mb``.
-      - ``"disk"``: Offload to memory-mapped files. Supports outputs larger than RAM.
-      - ``"auto"``: Automatically choose based on available memory (default).
-        Uses ``auto_offload_threshold`` to decide when to offload from GPU.
-
-    - ``auto_offload_threshold``: GPU memory threshold (0-1) for automatic offloading.
-      When ``offload="auto"``, outputs exceeding this fraction of available GPU memory
-      are offloaded to CPU or disk. Default is 0.5 (50%).
+      - ``None`` (default): No offloading. The output stays on the execution device.
+      - ``"gpu"``: Keep outputs in device memory.
+      - ``"cpu"``: Offload to CPU memory. Uses pinned memory for outputs up to
+        ``max_pinned_memory_mb``, regular memory above that.
+      - ``"cpu-nopin"``: Offload to CPU memory without pinning. Use on unified
+        memory, where a pinned buffer cannot be paged.
+      - ``"disk"``: Offload to a file-backed memory mapping.
+      - ``"auto"``: Deprecated alias of ``None``. Accepted with a
+        :class:`DeprecationWarning`, stores ``None``, and is removed in the next
+        release.
+      - ``True``: Deprecated alias of ``"cpu-nopin"``. Accepted with a
+        :class:`DeprecationWarning`, stores ``"cpu-nopin"``, and is removed in
+        the next release.
+      - ``False``: Deprecated alias of ``None``. Accepted with a
+        :class:`DeprecationWarning`, stores ``None``, and is removed in the next
+        release.
 
     **CPU offloading:**
 
-    - ``cpu_safety_factor``: Safety margin (0-1) for CPU memory estimation.
     - ``max_pinned_memory_mb``: Maximum output size (MB) to use pinned memory.
       Larger outputs use regular memory which can be swapped.
 
     **Disk offloading:**
 
-    - ``disk_offload_dir``: Directory for memory-mapped files. If None, disk
-      offloading is disabled and an error is raised when CPU memory is insufficient.
-    - ``disk_min_free_mb``: Minimum free disk space to maintain (MB).
+    - ``disk_offload_dir``: Directory for memory-mapped files. Required when
+      ``offload="disk"``.
     - ``disk_flush_mb``: Flush to disk after writing this many MB.
     - ``disk_cleanup``: Auto-cleanup files when tensors are garbage collected.
     - ``disk_file_prefix``: Prefix for memory-mapped file names.
     - ``disk_dtype``: Override dtype for disk storage (e.g. float16 to save space).
-    - ``disk_safety_factor``: Safety margin (0-1) for disk space estimation.
 
     **Async transfer:**
 
     - ``use_async``: Use async device-to-host transfers with backend stream/event
       primitives when available (falls back to synchronous copy otherwise).
     - ``async_depth``: Max pending async copies before blocking.
+
+    Deprecated keys
+    ---------------
+    ``min_batch_size``, ``safety_factor``, ``unified_memory_safety_factor``,
+    ``auto_offload_threshold``, ``cpu_safety_factor``, ``disk_min_free_mb`` and
+    ``disk_safety_factor`` are accepted in 2.3.0 with a
+    :class:`DeprecationWarning`. They have no effect: the value is discarded and
+    the key is not stored on the config. They are removed in the next release.
     """
 
     _ALLOWED_KEYS = {
@@ -73,23 +177,17 @@ class MgrConfig:
         "use_fa3",
         "verbose",
         # Batching
-        "min_batch_size",
-        "safety_factor",
-        "unified_memory_safety_factor",
+        "memory_budget_mb",
         # Offloading
         "offload",
-        "auto_offload_threshold",
         # CPU offloading
-        "cpu_safety_factor",
         "max_pinned_memory_mb",
         # Disk offloading
         "disk_offload_dir",
-        "disk_min_free_mb",
         "disk_flush_mb",
         "disk_cleanup",
         "disk_file_prefix",
         "disk_dtype",
-        "disk_safety_factor",
         # Async transfer
         "use_async",
         "async_depth",
@@ -105,38 +203,18 @@ class MgrConfig:
         "use_fa3": {"expected_type": bool, "validator": None, "error_msg": "use_fa3 must be a boolean"},
         "verbose": {"expected_type": bool, "validator": None, "error_msg": "verbose must be a boolean"},
         # Batching
-        "min_batch_size": {
-            "expected_type": int,
-            "validator": lambda x: x >= 1,
-            "error_msg": "min_batch_size must be an integer >= 1",
+        "memory_budget_mb": {
+            "expected_type": (int, float),
+            "validator": lambda x: x > 0,
+            "error_msg": "memory_budget_mb must be a positive number",
         },
-        "safety_factor": {
-            "expected_type": float,
-            "validator": lambda x: 0.0 <= x <= 1.0,
-            "error_msg": "safety_factor must be a float between 0 and 1",
-        },
-        "unified_memory_safety_factor": {
-            "expected_type": float,
-            "validator": lambda x: 0.0 <= x <= 1.0,
-            "error_msg": "unified_memory_safety_factor must be a float between 0 and 1",
-        },
-        # Offloading
+        # A tier name or None has no single Python type, so ``_validate_offload`` checks it.
         "offload": {
-            "expected_type": (bool, str),
-            "validator": lambda x: isinstance(x, bool) or x in ("auto", "gpu", "cpu", "disk"),
-            "error_msg": "offload must be a boolean or one of 'auto', 'gpu', 'cpu', 'disk'",
-        },
-        "auto_offload_threshold": {
-            "expected_type": float,
-            "validator": lambda x: 0.0 <= x <= 1.0,
-            "error_msg": "auto_offload_threshold must be a float between 0 and 1",
+            "expected_type": object,
+            "validator": _validate_offload,
+            "error_msg": _OFFLOAD_ERROR,
         },
         # CPU offloading
-        "cpu_safety_factor": {
-            "expected_type": float,
-            "validator": lambda x: 0.0 <= x <= 1.0,
-            "error_msg": "cpu_safety_factor must be a float between 0 and 1",
-        },
         "max_pinned_memory_mb": {
             "expected_type": (int, float),
             "validator": lambda x: x >= 0,
@@ -147,11 +225,6 @@ class MgrConfig:
             "expected_type": (type(None), str),
             "validator": None,
             "error_msg": "disk_offload_dir must be a string path or None",
-        },
-        "disk_min_free_mb": {
-            "expected_type": (int, float),
-            "validator": lambda x: x >= 0,
-            "error_msg": "disk_min_free_mb must be a non-negative number",
         },
         "disk_flush_mb": {
             "expected_type": (int, float),
@@ -164,11 +237,6 @@ class MgrConfig:
             "expected_type": (type(None), torch.dtype),
             "validator": None,
             "error_msg": "disk_dtype must be a torch.dtype or None",
-        },
-        "disk_safety_factor": {
-            "expected_type": float,
-            "validator": lambda x: 0.0 <= x <= 1.0,
-            "error_msg": "disk_safety_factor must be a float between 0 and 1",
         },
         # Async transfer
         "use_async": {"expected_type": bool, "validator": None, "error_msg": "use_async must be a boolean"},
@@ -192,9 +260,35 @@ class MgrConfig:
         return {k: getattr(self, k) for k in self.keys()}.items()
 
     def _validate_and_set(self, key, value):
-        """Validate parameter type and value before setting."""
+        """Validate parameter type and value before setting.
+
+        A key in ``_DEPRECATED_KEYS`` warns with :class:`DeprecationWarning` and
+        is dropped: nothing is stored, so the key never appears in ``keys()``,
+        ``items()`` or a pickled config, and no value reaches
+        ``InferenceManager``.
+
+        A deprecated ``offload`` alias warns here and is stored in the form it
+        selects, so a consumer of the config reads one canonical value.
+        """
+        if key in _DEPRECATED_KEYS:
+            warnings.warn(_DEPRECATED_KEY_WARNING.format(key=key), DeprecationWarning, stacklevel=3)
+            return
+
         if key not in self._ALLOWED_KEYS:
             raise KeyError(f"Invalid config key: {key}. Allowed keys: {self._ALLOWED_KEYS}")
+
+        if key == "offload" and _is_auto_offload(value):
+            warnings.warn(_OFFLOAD_AUTO_WARNING, DeprecationWarning, stacklevel=3)
+            value = None
+
+        if key == "offload" and isinstance(value, bool):
+            replacement = "cpu-nopin" if value else None
+            warnings.warn(
+                _OFFLOAD_BOOL_WARNING.format(passed=value, replacement=replacement),
+                DeprecationWarning,
+                stacklevel=3,
+            )
+            value = replacement
 
         type_spec = self._TYPE_SPECS.get(key)
         expected_type = type_spec["expected_type"]
@@ -206,6 +300,11 @@ class MgrConfig:
 
         if validator and not validator(value):
             raise ValueError(error_msg)
+
+        # Store the canonical spelling: a manager receives the value from this
+        # config, and the deprecation notice belongs to this construction.
+        if key == "offload" and isinstance(value, str):
+            value = value.strip().lower()
 
         setattr(self, key, value)
 
@@ -252,7 +351,16 @@ class MgrConfig:
 
 @dataclass
 class InferenceConfig:
-    """Configuration class for inference."""
+    """Configuration class for inference.
+
+    Three per-component configurations are exposed: ``COL_CONFIG`` (column
+    embedding), ``ROW_CONFIG`` (row interaction) and ``ICL_CONFIG`` (in-context
+    learning). Each is a :class:`MgrConfig` accepting the keys described there.
+
+    ``offload`` names the storage tier for outputs: ``None`` keeps them on the
+    execution device, ``"cpu"`` in host memory and ``"disk"`` in a file-backed
+    mapping.
+    """
 
     COL_CONFIG: MgrConfig = None
     ROW_CONFIG: MgrConfig = None
@@ -269,23 +377,17 @@ class InferenceConfig:
                 use_fa3=True,
                 verbose=False,
                 # Batching
-                min_batch_size=1,
-                safety_factor=0.8,
-                unified_memory_safety_factor=0.5,
+                memory_budget_mb=1024.0,
                 # Offloading
-                offload="auto",
-                auto_offload_threshold=0.5,
+                offload=None,
                 # CPU offloading
-                cpu_safety_factor=0.85,
                 max_pinned_memory_mb=32768.0,  # 32 GB
                 # Disk offloading
                 disk_offload_dir=None,
-                disk_min_free_mb=1024.0,  # 1 GB
                 disk_flush_mb=8192.0,  # 8 GB
                 disk_cleanup=True,
                 disk_file_prefix="",
                 disk_dtype=None,
-                disk_safety_factor=0.95,
                 # Async transfer
                 use_async=True,
                 async_depth=4,
@@ -303,23 +405,17 @@ class InferenceConfig:
                 use_fa3=True,
                 verbose=False,
                 # Batching
-                min_batch_size=1,
-                safety_factor=0.8,
-                unified_memory_safety_factor=0.5,
+                memory_budget_mb=1024.0,
                 # Offloading
-                offload=False,
-                auto_offload_threshold=0.5,
+                offload=None,
                 # CPU offloading
-                cpu_safety_factor=0.85,
                 max_pinned_memory_mb=32768.0,  # 32 GB
                 # Disk offloading
                 disk_offload_dir=None,
-                disk_min_free_mb=1024.0,  # 1 GB
                 disk_flush_mb=8192.0,  # 8 GB
                 disk_cleanup=True,
                 disk_file_prefix="",
                 disk_dtype=None,
-                disk_safety_factor=0.95,
                 # Async transfer
                 use_async=True,
                 async_depth=4,
@@ -337,23 +433,17 @@ class InferenceConfig:
                 use_fa3=True,
                 verbose=False,
                 # Batching
-                min_batch_size=1,
-                safety_factor=0.8,
-                unified_memory_safety_factor=0.5,
+                memory_budget_mb=1024.0,
                 # Offloading
-                offload=False,
-                auto_offload_threshold=0.5,
+                offload=None,
                 # CPU offloading
-                cpu_safety_factor=0.85,
                 max_pinned_memory_mb=32768.0,  # 32 GB
                 # Disk offloading
                 disk_offload_dir=None,
-                disk_min_free_mb=1024.0,  # 1 GB
                 disk_flush_mb=8192.0,  # 8 GB
                 disk_cleanup=True,
                 disk_file_prefix="",
                 disk_dtype=None,
-                disk_safety_factor=0.95,
                 # Async transfer
                 use_async=True,
                 async_depth=4,

@@ -156,12 +156,25 @@ class TabICLBaseEstimator(BaseEstimator):
                 "device": self.device_,
                 "use_amp": use_amp,
                 "use_fa3": use_fa3,
+                "memory_budget_mb": self.memory_budget_mb,
                 "verbose": self.verbose,
                 "offload": self.offload_mode,
                 "disk_offload_dir": self.disk_offload_dir,
             },
-            "ROW_CONFIG": {"device": self.device_, "use_amp": use_amp, "use_fa3": use_fa3, "verbose": self.verbose},
-            "ICL_CONFIG": {"device": self.device_, "use_amp": use_amp, "use_fa3": use_fa3, "verbose": self.verbose},
+            "ROW_CONFIG": {
+                "device": self.device_,
+                "use_amp": use_amp,
+                "use_fa3": use_fa3,
+                "memory_budget_mb": self.memory_budget_mb,
+                "verbose": self.verbose,
+            },
+            "ICL_CONFIG": {
+                "device": self.device_,
+                "use_amp": use_amp,
+                "use_fa3": use_fa3,
+                "memory_budget_mb": self.memory_budget_mb,
+                "verbose": self.verbose,
+            },
         }
         if self.inference_config is None:
             self.inference_config_ = InferenceConfig()

@@ -1,3 +1,69 @@
+2.3.0
+=====
+
+Main API changes
+----------------
+
+- The `offload_mode` parameter accepts the names `"gpu"`, `"cpu"`, `"cpu-nopin"` and
+  `"disk"`. `None` (the default) keeps outputs on the execution device, `"gpu"` in
+  device memory, `"cpu"` in host memory and `"disk"` in a file-backed memory mapping.
+  `inference_config` takes precedence over the parameter. A spelling with a different
+  case or surrounding whitespace (`"GPU"`, `" disk "`) is accepted with a
+  `DeprecationWarning` that names the standard spelling, and the next release accepts
+  the standard spelling only.
+
+- `offload_mode="auto"`, `offload_mode=False` and `offload_mode=True` are
+  deprecated aliases. `"auto"` and `False` select no offloading, exactly as `None`
+  does, and `True` selects `"cpu-nopin"`. Each one emits a `DeprecationWarning`
+  naming the value to pass instead: `None` for `"auto"` and `False`, `"cpu-nopin"`
+  for `True`. `inference_config` accepts the same three values. The next release
+  removes them.
+
+- `memory_budget_mb` is a top-level parameter of `TabICLClassifier` and
+  `TabICLRegressor`, defaulting to `1024`. It sets the target memory budget in MB
+  for auto-batching at every inference stage. Each stage sizes its batches from a
+  best-effort estimate of the working memory it needs, so a smaller budget produces
+  more, smaller batches, and the same budget governs the run on every device class,
+  whether the device is idle or busy. The estimate is imprecise: it can overshoot the
+  allocation target or be too conservative, so tune the value for the workload and
+  the device. The value must be positive; `fit()` raises `ValueError` otherwise.
+  `inference_config` takes precedence over the top-level value.
+
+Behaviour changes
+-----------------
+
+- Automated fallbacks are gone. A run offloads the outputs that `offload_mode`
+  selects, sizes its batches from `memory_budget_mb` and runs the batch sizes that
+  estimate produces: an allocation that runs out of memory reaches the caller as the
+  original error. Nothing retries a batch at a smaller size, re-targets offloading,
+  or derives a batch size from the free memory it measures.
+
+- Seven configuration options are accepted but deprecated and have no effect:
+  `min_batch_size`, `safety_factor`, `unified_memory_safety_factor`,
+  `auto_offload_threshold`, `cpu_safety_factor`, `disk_min_free_mb` and
+  `disk_safety_factor`. They are set through `inference_config`, the only place they
+  are reachable. A configuration that sets one emits a `DeprecationWarning`, discards
+  the value and stores nothing, so the stage keeps the batching behaviour that
+  `memory_budget_mb` describes. The next release removes the options and rejects a
+  configuration that sets one.
+
+- `offload_mode="disk"` also runs on a CPU execution device and returns a view over
+  the memory-mapped file. `disk_offload_dir` is required for `"disk"` and is checked
+  when the manager is configured. `max_pinned_memory_mb` chooses pinned versus
+  regular host memory for `"cpu"`, `disk_flush_mb` bounds how much output is written
+  before the memory-mapped file is flushed, `disk_cleanup` deletes a disk file once
+  its tensor is garbage collected, `disk_file_prefix` names the files and `disk_dtype`
+  overrides their storage dtype.
+
+- `offload_mode="cpu-nopin"` offloads outputs to CPU memory without pinning, for host
+  memory where a pinned buffer cannot be paged.
+
+- `offload_mode="gpu"` raises `ValueError` when the execution device is CPU; the
+  message names the offload request and the device.
+
+- A sequence whose single element is estimated to exceed `memory_budget_mb` runs in
+  one-element batches and emits a `RuntimeWarning`.
+
 2.2.1
 =====
 
