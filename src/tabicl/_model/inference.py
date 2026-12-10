@@ -679,6 +679,14 @@ class InferenceManager:
             - ``"auto"``: Deprecated alias of ``None``. Accepted with a
               :class:`DeprecationWarning` and the same tier request as ``None``.
               Removed in the next release.
+            - ``True``: Deprecated alias of ``"cpu-nopin"``, the boolean spelling
+              that shipped in 2.2.1. ``MgrConfig`` accepts it with a
+              :class:`DeprecationWarning` and stores ``"cpu-nopin"``. Removed in
+              the next release.
+            - ``False``: Deprecated alias of ``None``, the boolean spelling that
+              shipped in 2.2.1. ``MgrConfig`` accepts it with a
+              :class:`DeprecationWarning` and stores ``None``. Removed in the next
+              release.
 
         device : Optional[str or torch.device], default=None
             Device to use for computation. If None, defaults to CUDA if available,

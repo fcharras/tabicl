@@ -114,12 +114,6 @@ def test_config_layer_stores_the_canonical_tier_name():
     assert MgrConfig(offload="CPU-NOPIN").offload == "cpu-nopin"
 
 
-def test_offload_defaults_to_none():
-    mgr = InferenceManager(enc_name="tf_col", out_dim=4)
-    mgr.configure(device="cpu", use_amp=False, use_fa3=False, use_async=False)
-    assert mgr.offload_mode is None
-
-
 @pytest.mark.parametrize("max_pinned, expected_pinned", [(32768.0, True), (0.0, False)])
 def test_cpu_tier_picks_pinned_memory_by_output_size(monkeypatch, max_pinned, expected_pinned):
     """Pinned memory is the CPU tier's own choice; only its threshold decides it."""

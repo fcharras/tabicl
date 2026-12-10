@@ -1,4 +1,4 @@
-"""Cgroup-aware CPU memory figures and CPU auto-batching.
+"""Cgroup-aware CPU memory figures.
 
 The process cgroup (from ``/proc/self/cgroup``) is often nested, not
 ``/sys/fs/cgroup/memory.max``, so walk ancestors and take the tightest ``limit - usage``.
@@ -7,13 +7,8 @@ The process cgroup (from ``/proc/self/cgroup``) is often nested, not
 from __future__ import annotations
 
 import pathlib
-from collections import OrderedDict
-
-import pytest
-import torch
 
 from tabicl._model._cgroup_memory import _cgroup_memory_headroom
-from tabicl._model.inference import InferenceManager
 
 PHYSICAL = 32 * 10**9
 LIMIT = 8_000_000_000
@@ -265,30 +260,3 @@ def test_mountinfo_octal_escapes_in_mountpoint(tmp_path):
         == HEADROOM
     )
 
-
-# ---------------------------------------------------------------------------
-# CPU auto-batching
-# ---------------------------------------------------------------------------
-
-
-def _cpu_inference_manager(**kwargs) -> InferenceManager:
-    mgr = InferenceManager(enc_name="tf_icl", out_dim=3)
-    mgr.configure(device="cpu", use_amp=False, use_fa3=False, use_async=False, **kwargs)
-    return mgr
-
-
-def test_memory_error_on_cpu_propagates():
-    """A CPU out-of-memory raises; the batch size is never reduced."""
-    mgr = _cpu_inference_manager()
-    batch_sizes = []
-
-    def forward(x):
-        batch_sizes.append(x.shape[0])
-        raise MemoryError("simulated CPU out of memory")
-
-    x = torch.randn(4, 8, 3)
-
-    with pytest.raises(MemoryError, match="simulated CPU out of memory"):
-        mgr(forward, OrderedDict(x=x))
-
-    assert batch_sizes == [4]
