@@ -296,7 +296,7 @@ class DiskTensor:
         Path to the memory-mapped file.
 
     cleanup : bool
-        Whether to delete the file when this object is garbage collected.
+        Whether to delete the file when the tensor that maps it is released.
     """
 
     def __init__(
@@ -330,9 +330,16 @@ class DiskTensor:
             # View as the target dtype (e.g., bfloat16)
             self._tensor = self._tensor.view(dtype)
 
-        # Setup cleanup finalizer
+        # Setup cleanup finalizer. The tensor is the object whose lifetime ends
+        # the mapping, so the file is removed when the tensor is released: the
+        # mapping outlives this bookkeeping object, and a file that is still
+        # mapped cannot be removed on Windows. The holder keeps the memmap
+        # reachable so the finalizer can close the mapping before the removal.
+        self._mapping_holder: List[Any] = [self._memmap]
         if cleanup:
-            self._finalizer = weakref.finalize(self, self._cleanup_file, path)
+            self._finalizer = weakref.finalize(
+                self._tensor, self._close_mapping_and_remove_file, self._mapping_holder, path
+            )
 
     @staticmethod
     def _resolve_dtype(dtype: torch.dtype) -> Tuple[torch.dtype, np.dtype, bool]:
@@ -355,8 +362,22 @@ class DiskTensor:
             return torch.float32, np.float32, False
 
     @staticmethod
-    def _cleanup_file(path: str) -> None:
-        """Cleanup function called by weakref.finalize."""
+    def _close_mapping_and_remove_file(mapping_holder: List[Any], path: str) -> None:
+        """Close the mapping, then remove the file it backed.
+
+        Closing comes first because Windows refuses to remove a mapped file;
+        POSIX allows the removal either way and takes the same path here.
+        ``mmap.close`` is called again when the numpy object is deallocated,
+        which is harmless. A removal that still fails is dropped: the file
+        lives in a directory the caller owns and cleanup is best effort.
+        """
+        memmap = mapping_holder.pop() if mapping_holder else None
+        mapping = getattr(memmap, "_mmap", None)
+        if mapping is not None:
+            try:
+                mapping.close()
+            except (BufferError, ValueError):
+                pass
         try:
             os.remove(path)
         except (FileNotFoundError, OSError):

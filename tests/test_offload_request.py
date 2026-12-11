@@ -199,6 +199,14 @@ def test_disk_on_cpu_defaults_to_the_input_dtype(monkeypatch, tmp_path):
 
 
 def test_disk_cleanup_false_keeps_the_file_and_the_tensor_is_file_backed(monkeypatch, tmp_path):
+    """cleanup=False leaves the file to the caller, and the output lives in it.
+
+    The file is read once the returned tensor is released, and the bytes read
+    are the ones the tensor wrote, which shows the output was backed by that
+    file. Removing the file is the caller's job: the tmp_path fixture owns the
+    directory and deletes it after the mapping is gone, which is the earliest
+    point a mapped file can be deleted on Windows.
+    """
     mgr = _manager(offload="disk", disk_offload_dir=str(tmp_path), disk_cleanup=False)
     _force_multiple_batches(monkeypatch, mgr)
 
@@ -207,12 +215,16 @@ def test_disk_cleanup_false_keeps_the_file_and_the_tensor_is_file_backed(monkeyp
     files = list(tmp_path.glob("*.mmap"))
     assert len(files) == 1
 
+    # The file stays for as long as the returned tensor maps it.
+    assert files[0].exists()
+
     # Writes to the returned tensor reach the file through the mapping.
     out[0, 0, 0] = 7.0
-    raw = np.fromfile(files[0], dtype=np.float32)
-    assert raw[0] == pytest.approx(7.0)
 
+    # Releasing the tensor ends the mapping and leaves the file behind, its
+    # first element holding that write.
     del out
     gc.collect()
     assert files[0].exists()
-    files[0].unlink()
+    raw = np.fromfile(files[0], dtype=np.float32)
+    assert raw[0] == pytest.approx(7.0)
