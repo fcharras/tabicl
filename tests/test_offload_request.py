@@ -14,7 +14,7 @@ from tabicl._model.inference import InferenceManager, OffloadMode
 from tabicl._model.inference_config import MgrConfig
 
 ERROR_RE = (
-    r"offload must be one of None, 'gpu', 'cpu', 'cpu-nopin' or 'disk' "
+    r"offload must be one of None, 'cpu', 'cpu-nopin' or 'disk' "
     r"\(default None: no offloading\); got .*"
 )
 
@@ -66,12 +66,6 @@ def test_offload_accepts_none_and_the_tiers(value, expected, tmp_path):
     assert _manager(offload=value, disk_offload_dir=str(tmp_path)).offload_mode is expected
 
 
-@pytest.mark.parametrize("value", ["gpu", "GPU", OffloadMode.GPU])
-def test_gpu_tier_name_normalizes(value):
-    mgr = InferenceManager(enc_name="tf_col", out_dim=4)
-    assert mgr._normalize_offload(value) is OffloadMode.GPU
-
-
 @pytest.mark.parametrize("value", ["true", "false", "", "   ", "pcie", 1, 1.5])
 def test_offload_rejects_every_other_value_with_the_accepted_set(value):
     with pytest.raises(ValueError, match=ERROR_RE):
@@ -103,14 +97,14 @@ def test_auto_alias_is_accepted_and_warns(value):
 
 def test_config_layer_accepts_the_tier_names():
     assert MgrConfig(offload=None).offload is None
-    for name in ("gpu", "cpu", "cpu-nopin", "disk"):
+    for name in ("cpu", "cpu-nopin", "disk"):
         assert MgrConfig(offload=name).offload == name
 
 
 def test_config_layer_stores_the_canonical_tier_name():
     """A tier name given in another case or with spaces is stored in its standard spelling."""
-    assert MgrConfig(offload="GPU").offload == "gpu"
-    assert MgrConfig(offload=" disk ").offload == "disk"
+    assert MgrConfig(offload=" DISK ").offload == "disk"
+    assert MgrConfig(offload="CPU").offload == "cpu"
     assert MgrConfig(offload="CPU-NOPIN").offload == "cpu-nopin"
 
 

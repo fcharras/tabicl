@@ -9,7 +9,7 @@ import torch
 
 
 _OFFLOAD_ERROR = (
-    "offload must be one of None, 'gpu', 'cpu', 'cpu-nopin' or 'disk' "
+    "offload must be one of None, 'cpu', 'cpu-nopin' or 'disk' "
     "(default None: no offloading); got {value!r}"
 )
 
@@ -38,6 +38,13 @@ _OFFLOAD_AUTO_WARNING = (
     "it is identical and silences this warning. It will be removed in the next release."
 )
 
+# ``"gpu"`` selects no offloading, the same request as ``None``, so ``MgrConfig``
+# resolves it to ``None`` before the tier check runs.
+_OFFLOAD_GPU_WARNING = (
+    "offload={passed!r} is deprecated and behaves exactly as None; pass None instead, "
+    "it is identical and silences this warning. It will be removed in the next release."
+)
+
 _OFFLOAD_SPELLING_WARNING = (
     "offload={passed!r} is deprecated; pass {canonical!r} instead. Any case and "
     "surrounding whitespace are accepted in tabicl 2.3.0, and only the standard "
@@ -51,7 +58,7 @@ _OFFLOAD_BOOL_WARNING = (
     "{replacement!r} instead. It will be removed in the next release."
 )
 
-_OFFLOAD_TIERS = ("gpu", "cpu", "cpu-nopin", "disk")
+_OFFLOAD_TIERS = ("cpu", "cpu-nopin", "disk")
 
 
 def _warn_offload_spelling(passed, canonical):
@@ -79,17 +86,23 @@ def _is_auto_offload(value) -> bool:
     return isinstance(value, str) and value.strip().lower() == "auto"
 
 
+def _is_gpu_offload(value) -> bool:
+    """Return whether ``value`` is the deprecated ``offload="gpu"`` alias."""
+    return isinstance(value, str) and value.strip().lower() == "gpu"
+
+
 def _validate_offload(value):
-    """Accept ``None``, the ``"auto"`` alias or a tier name in any spelling.
+    """Accept ``None``, a deprecated alias or a tier name in any spelling.
 
     A tier name written with a different case or with surrounding whitespace is
     deprecated: it is accepted with a :class:`DeprecationWarning` here, and the
     next release accepts the canonical spelling only.
 
     ``MgrConfig`` resolves the deprecated aliases before this check runs: it
-    warns about ``"auto"`` and stores ``None`` in its place, and it warns about
-    ``True`` and ``False`` and stores ``"cpu-nopin"`` and ``None``. The check
-    therefore never sees a boolean.
+    warns about ``"auto"`` and stores ``None`` in its place, warns about
+    ``"gpu"`` and stores ``None``, and warns about ``True`` and ``False`` and
+    stores ``"cpu-nopin"`` and ``None``. The check therefore never sees a
+    boolean or ``"gpu"``.
     """
     if value is None:
         return True
@@ -125,12 +138,14 @@ class MgrConfig:
     - ``offload``: Storage tier for output tensors during inference.
 
       - ``None`` (default): No offloading. The output stays on the execution device.
-      - ``"gpu"``: Keep outputs in device memory.
       - ``"cpu"``: Offload to CPU memory. Uses pinned memory for outputs up to
         ``max_pinned_memory_mb``, regular memory above that.
       - ``"cpu-nopin"``: Offload to CPU memory without pinning. Use on unified
         memory, where a pinned buffer cannot be paged.
       - ``"disk"``: Offload to a file-backed memory mapping.
+      - ``"gpu"``: Deprecated alias of ``None``. Accepted with a
+        :class:`DeprecationWarning`, stores ``None``, and is removed in the next
+        release.
       - ``"auto"``: Deprecated alias of ``None``. Accepted with a
         :class:`DeprecationWarning`, stores ``None``, and is removed in the next
         release.
@@ -279,6 +294,14 @@ class MgrConfig:
 
         if key == "offload" and _is_auto_offload(value):
             warnings.warn(_OFFLOAD_AUTO_WARNING, DeprecationWarning, stacklevel=3)
+            value = None
+
+        if key == "offload" and _is_gpu_offload(value):
+            warnings.warn(
+                _OFFLOAD_GPU_WARNING.format(passed=value),
+                DeprecationWarning,
+                stacklevel=3,
+            )
             value = None
 
         if key == "offload" and isinstance(value, bool):

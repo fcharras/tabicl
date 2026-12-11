@@ -7,33 +7,30 @@ Behavior Changes
 - Automated fallbacks on memory depletion are gone, replaced by better defaults
   and by an improved API for tuning compute parameters, so that users can
   optimize the compute-time/memory tradeoff for their particular workload and
-  environment if needed. A run offloads the outputs that `offload_mode`
-  selects, sizes its batches from `memory_budget_mb` and will fail if system
-  resources are insufficient for this configuration.
+  environment if needed. A run offloads the outputs to the tier that
+  `offload_mode` selects, sizes its batches from `memory_budget_mb` and will
+  fail if system resources are insufficient for this configuration.
 
 API changes
 -----------
 
 -  The top-level parameter `offload_mode`  of `TabICLClassifier` and
-  `TabICLRegressor` now defauls to `None`. It accepts the names `"gpu"`, `"cpu"`,
+  `TabICLRegressor` now defauls to `None`. It accepts the names `"cpu"`,
   `"cpu-nopin"` and `"disk"`. `None` (the default) keeps outputs on the execution
-  device, `"gpu"` in device memory, `"cpu"` in host memory and `"disk"` in a
-  file-backed memory mapping. A spelling with a different case or surrounding
-  whitespace (`"GPU"`, `" disk "`) is accepted with a `DeprecationWarning` that
-  names the standard spelling, and the next release will accept the standard
-  spelling only.
+  device, `"cpu"` in host memory and `"disk"` in a file-backed memory mapping. A
+  spelling with a different case or surrounding whitespace (`"CPU"`, `" disk "`)
+  is accepted with a `DeprecationWarning` that names the standard spelling, and
+  the next release will accept the standard spelling only.
 
-- `offload_mode="auto"`, `offload_mode=False` and `offload_mode=True` are
-  deprecated aliases. `"auto"` and `False` select no offloading, exactly as `None`
-  does, and `True` selects `"cpu-nopin"`. Each one emits a `DeprecationWarning`
-  naming the value to pass instead: `None` for `"auto"` and `False`, `"cpu-nopin"`
-  for `True`. The next release will remove them.
+- `offload_mode="auto"`, `offload_mode="gpu"`, `offload_mode=False` and
+  `offload_mode=True` are deprecated aliases. `"auto"`, `"gpu"` and `False` select
+  no offloading, exactly as `None` does, and `True` selects `"cpu-nopin"`. Each one
+  emits a `DeprecationWarning` naming the value to pass instead: `None` for
+  `"auto"`, `"gpu"` and `False`, `"cpu-nopin"` for `True`. The next release will
+  remove them.
 
 - new value `offload_mode="cpu-nopin"` offloads outputs to CPU memory without
   pinning, which suits unified-memory devices.
-
-- `offload_mode="gpu"` raises `ValueError` when the execution device is CPU; the
-  message names the offload request and the device.
 
 - `offload_mode="disk"` can now also runs on a CPU execution device It requires
   `disk_offload_dir`

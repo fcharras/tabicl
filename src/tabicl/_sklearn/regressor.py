@@ -160,11 +160,12 @@ class TabICLRegressor(RegressorMixin, TabICLBaseEstimator):
         Column-wise embedding produces a large tensor of shape
         (batch_size, n_rows, n_columns, embed_dim) which is the main memory bottleneck.
         - ``None``: No offloading. The output stays on the execution device (default).
-        - ``'gpu'``: Keep the output in device memory.
         - ``'cpu'``: Offload to CPU memory.
         - ``'cpu-nopin'``: Offload to CPU memory without pinning.
         - ``'disk'``: Offload to a file-backed memory mapping (requires
           ``disk_offload_dir``).
+        - ``'gpu'``: Deprecated alias of ``None``. It emits a
+          ``DeprecationWarning`` and is removed in the next release; pass ``None``.
 
         It only affects column-wise embedding (COL_CONFIG). For finer-grained control
         over all components, use ``inference_config``.

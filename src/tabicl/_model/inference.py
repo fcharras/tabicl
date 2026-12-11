@@ -20,7 +20,7 @@ from torch import Tensor
 
 from .kv_cache import KVCache
 from .attention import flash_attn3_toggle
-from .inference_config import _OFFLOAD_AUTO_WARNING, _warn_offload_spelling
+from .inference_config import _OFFLOAD_AUTO_WARNING, _OFFLOAD_GPU_WARNING, _warn_offload_spelling
 from .._torch_devices import resolve_torch_device
 
 
@@ -190,12 +190,11 @@ class MemoryEstimator:
 class OffloadMode(Enum):
     """Storage tier for intermediate results.
 
-    ``None`` — represented by an absent mode — keeps the output on the execution
-    device. ``GPU`` keeps it in device memory, ``CPU`` and ``CPU_NOPIN`` in host
-    memory and ``DISK`` in a file-backed memory mapping.
+    ``None``, represented by an absent mode, keeps the output on the execution
+    device. ``CPU`` and ``CPU_NOPIN`` offload it to host memory, and ``DISK`` to
+    a file-backed memory mapping. Device memory is the absent mode.
     """
 
-    GPU = auto()  # Keep everything on the execution device
     CPU = auto()  # Offload to CPU memory
     CPU_NOPIN = auto()  # Offload to CPU memory without pinning
     DISK = auto()  # Offload to disk via memory-mapped files
@@ -610,8 +609,8 @@ class InferenceManager:
     2. Multi-dimensional Batching: Splits large inputs into smaller batches
        across multiple batch dimensions, processing them sequentially.
 
-    3. Flexible Offloading: Supports three storage backends for outputs:
-       - GPU: Keep everything in GPU memory (fastest, but limited by VRAM)
+    3. Flexible Offloading: Keeps outputs on the execution device by default, or
+       offloads them to one of two backends:
        - CPU: Offload to CPU memory, pinned up to ``max_pinned_memory_mb``
        - Disk: Offload to memory-mapped files for unlimited capacity
 
@@ -623,7 +622,8 @@ class InferenceManager:
 
     Offloading Modes
     ----------------
-    - ``"gpu"``: Keep output on GPU. Fastest option if the output fits in VRAM.
+    - ``None``: Keep output on the execution device. Fastest option if the output
+      fits in device memory.
     - ``"cpu"``: Offload to CPU memory. Uses pinned memory for outputs smaller than
       ``max_pinned_memory_mb``, otherwise uses regular (swappable) memory.
     - ``"cpu-nopin"``: Offload to CPU memory without pinning. Use on unified memory,
@@ -662,7 +662,7 @@ class InferenceManager:
     def configure(
         self,
         memory_budget_mb: float = 1024.0,
-        offload: Optional[Union[Literal["gpu", "cpu", "cpu-nopin", "disk"], OffloadMode]] = None,
+        offload: Optional[Union[Literal["cpu", "cpu-nopin", "disk"], OffloadMode]] = None,
         device: Optional[Union[str, torch.device]] = None,
         use_amp: bool = True,
         use_fa3: bool = True,
@@ -686,17 +686,19 @@ class InferenceManager:
         memory_budget_mb : float, default=1024.0
             Memory budget for auto-batching in MB.
 
-        offload : Optional[Union[Literal["gpu", "cpu", "cpu-nopin", "disk"], OffloadMode]], default=None
+        offload : Optional[Union[Literal["cpu", "cpu-nopin", "disk"], OffloadMode]], default=None
             Storage tier for output tensors during inference:
 
             - ``None``: No offloading. The output stays on the execution device.
-            - ``"gpu"``: Keep the output in device memory.
             - ``"cpu"``: Offload to CPU memory. Uses pinned memory for outputs up
               to ``max_pinned_memory_mb``, regular (swappable) memory above that.
             - ``"cpu-nopin"``: Offload to CPU memory without pinning. Use on unified
               memory, where a pinned buffer cannot be paged.
             - ``"disk"``: Offload to a file-backed memory mapping. Requires
               ``disk_offload_dir``.
+            - ``"gpu"``: Deprecated alias of ``None``. Accepted with a
+              :class:`DeprecationWarning` and the same tier request as ``None``.
+              Removed in the next release.
             - ``"auto"``: Deprecated alias of ``None``. Accepted with a
               :class:`DeprecationWarning` and the same tier request as ``None``.
               Removed in the next release.
@@ -787,13 +789,6 @@ class InferenceManager:
         # Setup device
         self.exe_device = resolve_torch_device(device)
 
-        if self.offload_mode == OffloadMode.GPU and self.exe_device.type == "cpu":
-            requested_device = device if device is not None else self.exe_device
-            requested_offload = offload.name.lower() if isinstance(offload, OffloadMode) else offload
-            raise ValueError(
-                f"offload={requested_offload!r} is not a valid tier with device={str(requested_device)!r}"
-            )
-
         # Initialize buffer pool
         self._buffer_pool = PinnedBufferPool()
 
@@ -802,9 +797,10 @@ class InferenceManager:
     def _normalize_offload(self, offload: Any) -> Optional[OffloadMode]:
         """Normalize an offload request to ``None`` or an ``OffloadMode``.
 
-        The deprecated ``"auto"`` alias warns and resolves to ``None``, the same
-        tier request as passing ``None``. A tier name written with a different
-        case or with surrounding whitespace warns and resolves to that tier.
+        The deprecated ``"auto"`` and ``"gpu"`` aliases warn and resolve to
+        ``None``, the same tier request as passing ``None``. A tier name written
+        with a different case or with surrounding whitespace warns and resolves
+        to that tier.
 
         The boolean spellings resolve as ``MgrConfig`` resolves them: ``False``
         to ``None`` and ``True`` to ``"cpu-nopin"``. ``MgrConfig`` warns when it
@@ -825,8 +821,14 @@ class InferenceManager:
             if key == "auto":
                 warnings.warn(_OFFLOAD_AUTO_WARNING, DeprecationWarning, stacklevel=2)
                 return None
+            if key == "gpu":
+                warnings.warn(
+                    _OFFLOAD_GPU_WARNING.format(passed=offload),
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+                return None
             by_name = {
-                "gpu": OffloadMode.GPU,
                 "cpu": OffloadMode.CPU,
                 "cpu-nopin": OffloadMode.CPU_NOPIN,
                 "disk": OffloadMode.DISK,
@@ -837,7 +839,7 @@ class InferenceManager:
                 return by_name[key]
 
         raise ValueError(
-            f"offload must be one of None, 'gpu', 'cpu', 'cpu-nopin' or 'disk' "
+            f"offload must be one of None, 'cpu', 'cpu-nopin' or 'disk' "
             f"(default None: no offloading); got {offload!r}"
         )
 
@@ -1002,7 +1004,7 @@ class InferenceManager:
         info: Dict[str, Any] = {"mode": mode_name, "shape": shape, "dtype": str(dtype)}
         output_mb = self._estimate_tensor_mb(shape, dtype)
 
-        if mode is None or mode == OffloadMode.GPU:
+        if mode is None:
             out = torch.empty(shape, dtype=dtype, device=self.exe_device)
             return out, info
 
@@ -1117,7 +1119,7 @@ class InferenceManager:
             Combined output tensor from all batches, in the storage tier named by
             the ``offload`` request:
 
-            - ``None`` or ``"gpu"``: tensor on the execution device
+            - ``None``: tensor on the execution device
             - ``"cpu"``: host tensor (pinned or regular)
             - ``"cpu-nopin"``: host tensor, never pinned
             - ``"disk"``: host tensor backed by a memory-mapped file
@@ -1172,7 +1174,7 @@ class InferenceManager:
         # Single batch case
         if batch_size >= total_bs:
             out = self._run_forward(forward_fn, self._prepare_inputs(inputs))
-            if mode is None or mode == OffloadMode.GPU:
+            if mode is None:
                 return out
             if mode in (OffloadMode.CPU, OffloadMode.CPU_NOPIN):
                 return out if self.exe_device.type == "cpu" else out.cpu()
@@ -1223,7 +1225,7 @@ class InferenceManager:
                         original_cache.preallocate(batch_cache, tuple(batch_dims), device=self.exe_device)
                     original_cache[indices] = batch_cache
 
-            if mode is None or mode == OffloadMode.GPU:
+            if mode is None:
                 outputs[indices] = out
             elif async_copy is not None:
                 async_copy.submit_copy(out, outputs, indices)

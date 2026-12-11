@@ -205,7 +205,7 @@ def test_mps_path_uses_run_forward_and_amp():
     """MPS must not take the old CPU-like early return; AMP should engage."""
     mgr = InferenceManager(enc_name="tf_col", out_dim=4)
     mgr.configure(
-        device="mps", use_amp=True, use_fa3=False, use_async=False, offload="gpu"
+        device="mps", use_amp=True, use_fa3=False, use_async=False, offload=None
     )
 
     called = {"run_forward": 0, "saw_autocast": False}
@@ -242,7 +242,7 @@ def test_mps_auto_batch_uses_memory_estimate(monkeypatch):
         use_amp=False,
         use_fa3=False,
         use_async=False,
-        offload="gpu",
+        offload=None,
     )
 
     # Force a tiny safe batch so the manager must split.
